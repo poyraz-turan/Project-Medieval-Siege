@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Medieval Siege</title>
+  <link rel="icon" href="data:," />
+</head>
+<body>
+  <main id="app">
+    <aside class="panel left">
+      <h1>Medieval Siege</h1>
+      <section>
+        <label>Canımız <b id="hp-text"></b></label><div class="bar hp"><i id="hp"></i></div>
+        <label>Top sağlamlığı <b id="dur-text"></b></label><div class="bar dur"><i id="dur"></i></div>
+        <label class="gold">Altın <b id="gold">0</b></label>
+      </section>
+      <section>
+        <h2>Cephane <small>sürükle, hazneye bırak</small></h2>
+        <div id="ammo"></div>
+      </section>
+    </aside>
+
+    <div id="stage">
+      <div id="float"></div>
+      <div id="toast"></div>
+      <div id="controls">
+        <div id="gauge"><div class="zone over"></div><div class="zone perfect"></div><div id="fill"></div><div class="line"></div><span>BARUT</span></div>
+        <div id="chamber"><em>Hazne</em><strong id="chamber-ammo"></strong><small id="chamber-state"></small></div>
+        <button id="load">Barut doldur<small>basılı tut · Boşluk</small></button>
+        <button id="fire">ATEŞ!<small>F</small></button>
+      </div>
+      <div id="overlay">
+        <div class="card">
+          <h2 id="title">Kuşatma başlıyor</h2>
+          <div id="text">
+            <ul>
+              <li>Kalede bir yere <b>dokun</b>: hedefin orası olur.</li>
+              <li>Barutu <b>basılı tutarak</b> doldur, çizgiye yaklaşınca bırak.</li>
+              <li>Çizgiyi geçersen daha sert vurur ama top yıpranır. Tam dolarsa <b>patlar</b>.</li>
+              <li><b>ATEŞ</b> et. Özel mermiyi soldan sürükleyip hazneye bırak.</li>
+              <li>Düşman topu parlarken onu vurursan atışını kesersin.</li>
+            </ul>
+          </div>
+          <button id="start">Kuşatmaya başla</button>
+        </div>
+      </div>
+    </div>
+
+    <aside class="panel right">
+      <section>
+        <h2>Düşman kalesi</h2>
+        <label>Yıkım <b id="ruin-text"></b></label><div class="bar ruin"><i id="ruin"></i></div>
+        <label>Düşman topu <b id="ec-text"></b></label><div class="bar hp"><i id="ec"></i></div>
+        <p id="warning"></p>
+        <p id="archers"></p>
+      </section>
+      <section>
+        <h2>Hedef</h2>
+        <p id="target">Kalede bir yere dokun.</p>
+      </section>
+    </aside>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
