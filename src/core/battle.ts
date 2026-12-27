@@ -2,24 +2,26 @@
  * Kuşatmanın tüm kuralları. Çizimden bağımsızdır; testlerde tarayıcısız çalışır.
  */
 import RAPIER from '@dimforge/rapier3d-compat';
-import { BALANCE, type Balance } from '../config/balance';
+import type { Balance } from '../config/balance';
 import { AMMO, type AmmoId, type AmmoType } from '../weapons/ammo';
 import { launchVelocity, type Vec3 } from '../weapons/ballistics';
 import { evaluateCharge, fillStep, type ShotCharge } from '../weapons/powder';
-import { ARCHER_TOWER, BLOCK_STATS, ENEMY_CANNON_SPOT, firstCastle, type BlockSpec } from '../structures/castle';
+import { BLOCK_STATS, type BlockSpec, type Spot } from '../structures/castle';
 import type { BattleEvent } from './events';
+import { newRun, setupRound, type RoundSetup } from './run';
 
 export const STEP = 1 / 60;
-export const MUZZLE: Vec3 = { x: -16.2, y: 2.1, z: 0 };
+export const MUZZLE: Vec3 = { x: -13.2, y: 2.1, z: 0 };
 const GRAVITY = 9.81;
 /** Düşman atışının bize ulaşma süresi (saniye). */
 export const ENEMY_SHOT_TIME = { cannon: 1.2, archer: 0.9 };
 /** İki ada arasındaki deniz (x aralığı). */
-export const SEA = { from: -11, to: 4 };
+export const SEA = { from: -8, to: 3 };
 
 export interface Block { id: number; spec: BlockSpec; body: RAPIER.RigidBody; hp: number; prevVel: Vec3 }
 export interface Projectile { id: number; ammo: AmmoType; body: RAPIER.RigidBody; damage: number; age: number; splitAt: number; hit: boolean }
-export type Target = { type: 'block'; id: number; offset: Vec3 } | { type: 'enemyCannon' };
+export type Target = { type: 'block'; id: number; offset: Vec3 } | { type: 'enemyCannon'; index: number };
+export interface EnemyCannon { hp: number; body: RAPIER.RigidBody; timer: number; spot: Spot }
 export type CannonState = 'empty' | 'filling' | 'loaded' | 'cooling' | 'broken';
 
 export async function initPhysics(): Promise<void> {
@@ -45,20 +47,29 @@ export class Battle {
   ammo: AmmoId = 'iron';
   stock: Record<AmmoId, number>;
   target: Target | null = null;
-  enemyCannon: { hp: number; body: RAPIER.RigidBody; timer: number };
+  readonly cannons: EnemyCannon[] = [];
+  readonly archerSpots: Spot[];
+  readonly balance: Balance;
+  private repairTimer: number;
   archerTimer: number;
   private incoming: { left: number; amount: number; source: 'cannon' | 'archer' }[] = [];
   result: 'playing' | 'won' | 'lost' = 'playing';
   private readonly totalBlocks: number;
   private destroyed = 0;
 
-  constructor(readonly balance: Balance = BALANCE, layout: BlockSpec[] = firstCastle()) {
-    this.playerHp = balance.player.maxHp;
+  constructor(setup: RoundSetup = setupRound(newRun()), hp = setup.balance.player.maxHp, private readonly random: () => number = Math.random) {
+    const { balance, castle } = setup;
+    this.balance = balance;
+    this.playerHp = Math.min(hp, balance.player.maxHp);
     this.durability = balance.cannon.maxDurability;
-    this.stock = { iron: AMMO.iron.stock, explosive: AMMO.explosive.stock, cluster: AMMO.cluster.stock };
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(60, 1, 30).setTranslation(0, -1, 0).setFriction(0.9));
+    this.stock = {
+      iron: AMMO.iron.stock,
+      explosive: AMMO.explosive.stock + balance.cannon.extraStock.explosive,
+      cluster: AMMO.cluster.stock + balance.cannon.extraStock.cluster,
+    };
+    this.world.createCollider(RAPIER.ColliderDesc.cuboid(80, 1, 40).setTranslation(0, -1, 0).setFriction(0.9));
 
-    for (const spec of layout) {
+    for (const spec of castle.blocks) {
       const body = this.world.createRigidBody(
         RAPIER.RigidBodyDesc.dynamic().setTranslation(spec.x, spec.y, spec.z).setSleeping(true),
       );
@@ -68,22 +79,28 @@ export class Battle {
         body,
       );
       const id = this.nextId++;
-      this.blocks.set(id, { id, spec, body, hp: BLOCK_STATS[spec.kind].hp, prevVel: { x: 0, y: 0, z: 0 } });
+      this.blocks.set(id, { id, spec, body, hp: this.maxHpOf(spec), prevVel: { x: 0, y: 0, z: 0 } });
       this.colliderToBlock.set(collider.handle, id);
     }
-    this.totalBlocks = layout.length;
+    this.totalBlocks = castle.blocks.length;
 
-    const cannonBody = this.world.createRigidBody(
-      RAPIER.RigidBodyDesc.dynamic()
-        .setTranslation(ENEMY_CANNON_SPOT.x, ENEMY_CANNON_SPOT.y, ENEMY_CANNON_SPOT.z).setSleeping(true),
-    );
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(0.9, 0.55, 0.6).setDensity(1.5), cannonBody);
-    this.enemyCannon = { hp: balance.enemy.cannonHp, body: cannonBody, timer: balance.enemy.cannonInterval + 3 };
+    castle.cannons.forEach((spot, i) => {
+      const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(spot.x, spot.y, spot.z).setSleeping(true));
+      this.world.createCollider(RAPIER.ColliderDesc.cuboid(0.9, 0.55, 0.6).setDensity(1.5), body);
+      this.cannons.push({ hp: balance.enemy.cannonHp, body, spot, timer: balance.enemy.cannonInterval + 3 + i * 4 });
+    });
+    this.archerSpots = castle.archers;
     this.archerTimer = balance.enemy.archerInterval + 4;
+    this.repairTimer = balance.enemy.repairInterval;
   }
 
+  maxHpOf(spec: BlockSpec): number { return Math.round(BLOCK_STATS[spec.kind].hp * this.balance.enemy.toughness); }
+  /** Ateşe en yakın düşman topunun uyarısı (saniye), yoksa null. */
+  get warningIn(): number | null {
+    const near = this.cannons.filter((c) => c.hp > 0 && c.timer <= this.balance.enemy.warning).map((c) => c.timer);
+    return near.length ? Math.min(...near) : null;
+  }
   get destruction(): number { return this.destroyed / this.totalBlocks; }
-  get enemyWarning(): boolean { return this.enemyCannon.hp > 0 && this.enemyCannon.timer <= this.balance.enemy.warning; }
   get cooldownLeft(): number { return this.timer; }
 
   drain(): BattleEvent[] {
@@ -120,7 +137,10 @@ export class Battle {
   targetPoint(): Vec3 | null {
     const t = this.target;
     if (!t) return null;
-    if (t.type === 'enemyCannon') return this.enemyCannon.hp > 0 ? this.enemyCannon.body.translation() : null;
+    if (t.type === 'enemyCannon') {
+      const c = this.cannons[t.index];
+      return c && c.hp > 0 ? c.body.translation() : null;
+    }
     const b = this.blocks.get(t.id);
     if (!b) return null;
     const p = b.body.translation();
@@ -139,17 +159,21 @@ export class Battle {
     const ammo = AMMO[this.ammo];
     if (ammo.stock !== Infinity) this.stock[ammo.id]--;
     const flight = this.balance.cannon.flightTime * charge.flightFactor;
-    const v = launchVelocity(MUZZLE, point, flight, GRAVITY);
-    const k = charge.speedFactor;
-    this.spawnProjectile(ammo, MUZZLE, { x: v.x * k, y: v.y * k, z: v.z * k },
-      this.balance.cannon.baseDamage * ammo.damage * charge.damageFactor,
+    // az barutla gülle, hedef ne olursa olsun denize düşer
+    const aim = charge.quality === 'weak'
+      ? { x: SEA.from + 1 + (this.powder / this.balance.powder.weakBelow) * (SEA.to - SEA.from - 3), y: 0, z: 0 }
+      : point;
+    const crit = this.random() < this.balance.cannon.critChance;
+    if (crit) this.events.push({ type: 'message', text: 'Kritik atış!' });
+    this.spawnProjectile(ammo, MUZZLE, launchVelocity(MUZZLE, aim, flight, GRAVITY),
+      this.balance.cannon.baseDamage * ammo.damage * charge.damageFactor * (crit ? 2 : 1),
       ammo.fragments > 1 ? flight * 0.6 : Infinity);
     this.events.push({ type: 'fired', charge: charge.quality });
     this.powder = 0;
     this.ammo = 'iron';
     this.state = 'cooling';
     this.timer = this.balance.cannon.cooldown;
-    this.wearCannon(charge.cannonWear);
+    this.wearCannon(Math.round(charge.cannonWear * this.balance.cannon.wearScale));
   }
 
   private spawnProjectile(ammo: AmmoType, at: Vec3, v: Vec3, damage: number, splitAt: number): void {
@@ -180,8 +204,8 @@ export class Battle {
     if (this.ammo !== 'iron') this.stock[this.ammo]--;
     this.ammo = 'iron';
     this.events.push({ type: 'cannonExploded' });
-    this.wearCannon(c.cannonWear);
-    this.hurtPlayer(c.playerDamage, 'powder');
+    this.wearCannon(Math.round(c.cannonWear * this.balance.cannon.wearScale));
+    this.hurtPlayer(Math.round(c.playerDamage * this.balance.cannon.blastGuard), 'powder');
   }
 
   private hurtPlayer(amount: number, source: 'cannon' | 'archer' | 'powder'): void {
@@ -245,7 +269,7 @@ export class Battle {
         this.removeProjectile(p);
         continue;
       }
-      if (p.age > 5 || at.y < -3 || Math.abs(at.x) > 50) this.removeProjectile(p);
+      if (p.age > 5 || at.y < -3 || Math.abs(at.x) > 60) this.removeProjectile(p);
     }
   }
 
@@ -253,8 +277,9 @@ export class Battle {
     const at = { ...p.body.translation() };
     const v = { ...p.body.linvel() };
     this.removeProjectile(p);
-    for (let i = 0; i < p.ammo.fragments; i++) {
-      const spread = (i - (p.ammo.fragments - 1) / 2) * 3.2;
+    const count = p.ammo.fragments + this.balance.cannon.extraFragments;
+    for (let i = 0; i < count; i++) {
+      const spread = (i - (count - 1) / 2) * 2.8;
       this.spawnProjectile(p.ammo, { x: at.x, y: at.y, z: at.z + spread * 0.15 }, { x: v.x, y: v.y + Math.abs(spread) * 0.2, z: v.z + spread }, p.damage, Infinity);
     }
   }
@@ -266,7 +291,7 @@ export class Battle {
 
   private impact(p: Projectile, at: Vec3): void {
     p.hit = true;
-    const radius = p.ammo.splashRadius;
+    const radius = p.ammo.splashRadius * this.balance.cannon.splashScale;
     this.events.push({ type: 'impact', at, radius });
     this.blast(at, radius, p.damage);
   }
@@ -280,20 +305,21 @@ export class Battle {
       const falloff = 1 - 0.7 * (d / radius);
       const p = b.body.translation();
       const len = Math.hypot(p.x - at.x, p.y - at.y, p.z - at.z) || 1;
-      const push = (damage * falloff * radius) / 9;
+      const push = (damage * falloff * radius) / 16;
       b.body.applyImpulse({ x: ((p.x - at.x) / len) * push + push * 0.6, y: ((p.y - at.y) / len) * push * 0.5, z: ((p.z - at.z) / len) * push }, true);
       this.damageBlock(b, damage * falloff);
     }
-    if (this.enemyCannon.hp <= 0) return; // gövdesi fizik dünyasından kaldırıldı
-    const c = this.enemyCannon.body.translation();
-    const dc = Math.hypot(c.x - at.x, c.y - at.y, c.z - at.z) - 0.8;
-    if (dc <= radius) this.damageEnemyCannon(damage * (1 - 0.6 * Math.max(0, dc) / radius));
+    for (const c of this.cannons) {
+      if (c.hp <= 0) continue;
+      const t = c.body.translation();
+      const d = Math.hypot(t.x - at.x, t.y - at.y, t.z - at.z) - 0.8;
+      if (d <= radius) this.damageEnemyCannon(c, damage * this.balance.cannon.vsCannon * (1 - 0.6 * Math.max(0, d) / radius));
+    }
   }
 
-  private damageEnemyCannon(amount: number): void {
-    const e = this.enemyCannon;
+  private damageEnemyCannon(e: EnemyCannon, amount: number): void {
     if (e.hp <= 0) return;
-    if (this.enemyWarning) {
+    if (e.timer <= this.balance.enemy.warning) {
       e.timer = this.balance.enemy.cannonInterval;
       this.events.push({ type: 'interrupted' });
     }
@@ -323,14 +349,14 @@ export class Battle {
     this.events.push({ type: 'gold', at, amount: stats.gold });
     this.wakeAll();
     if (b.spec.kind === 'powderKeg') {
-      this.events.push({ type: 'impact', at, radius: 4 }, { type: 'message', text: 'Barut deposu patladı!' });
-      this.blast(at, 4, 130);
+      this.events.push({ type: 'impact', at, radius: 3 }, { type: 'message', text: 'Barut deposu patladı!' });
+      this.blast(at, 3, 100);
     }
   }
 
   private wakeAll(): void {
     for (const b of this.blocks.values()) b.body.wakeUp();
-    if (this.enemyCannon.hp > 0) this.enemyCannon.body.wakeUp();
+    for (const c of this.cannons) if (c.hp > 0) c.body.wakeUp();
   }
 
   /** Düşen ya da savrulan bloklar ani hız değişiminde hasar alır. */
@@ -340,37 +366,70 @@ export class Battle {
       const v = b.body.linvel();
       const jolt = Math.hypot(v.x - b.prevVel.x, v.y - b.prevVel.y, v.z - b.prevVel.z);
       b.prevVel = { x: v.x, y: v.y, z: v.z };
-      if (jolt > 4 && this.time > 0.5) this.damageBlock(b, (jolt - 4) * 16);
+      if (jolt > 5 && this.time > 0.5) this.damageBlock(b, (jolt - 5) * 9);
     }
   }
 
   private updateEnemy(): void {
     if (this.result !== 'playing') return;
-    const e = this.enemyCannon;
     const cfg = this.balance.enemy;
     for (const shot of this.incoming) {
       shot.left -= STEP;
       if (shot.left <= 0) this.hurtPlayer(shot.amount, shot.source);
     }
     this.incoming = this.incoming.filter((s) => s.left > 0);
-    if (e.hp > 0) {
-      if (e.body.translation().y < ENEMY_CANNON_SPOT.y - 2.5) {
-        this.damageEnemyCannon(e.hp);
-      } else {
-        e.timer -= STEP;
-        if (e.timer <= 0) {
-          e.timer = cfg.cannonInterval;
-          this.shootAtPlayer('cannon', cfg.cannonDamage, { ...e.body.translation() });
-        }
+    for (const c of this.cannons) {
+      if (c.hp <= 0) continue;
+      if (c.body.translation().y < c.spot.y - 2) {
+        this.damageEnemyCannon(c, c.hp); // tabyası çöktü
+        continue;
+      }
+      c.timer -= STEP;
+      if (c.timer <= 0) {
+        c.timer = cfg.cannonInterval;
+        this.shootAtPlayer('cannon', Math.round(cfg.cannonDamage), { ...c.body.translation() });
       }
     }
-    if (this.archersAlive()) {
+    const towers = this.activeArcherTowers();
+    if (towers.length) {
       this.archerTimer -= STEP;
       if (this.archerTimer <= 0) {
         this.archerTimer = cfg.archerInterval;
-        this.shootAtPlayer('archer', cfg.archerDamage, { x: ARCHER_TOWER.x, y: 7.5, z: ARCHER_TOWER.z });
+        for (const t of towers) {
+          this.shootAtPlayer('archer', cfg.archerDamage, { x: t.x, y: t.y + 0.8, z: t.z });
+          this.wearCannon(cfg.arrowWear);
+        }
       }
     }
+    if (cfg.repairInterval > 0) {
+      this.repairTimer -= STEP;
+      if (this.repairTimer <= 0) {
+        this.repairTimer = cfg.repairInterval;
+        this.repair();
+      }
+    }
+  }
+
+  /** En çok hasar görmüş bloğu onarır. */
+  private repair(): void {
+    let worst: Block | undefined;
+    for (const b of this.blocks.values()) {
+      if (b.hp < this.maxHpOf(b.spec) && (!worst || b.hp < worst.hp)) worst = b;
+    }
+    if (!worst) return;
+    worst.hp = Math.min(this.maxHpOf(worst.spec), worst.hp + 40);
+    this.events.push({ type: 'repaired', at: { ...worst.body.translation() } });
+  }
+
+  /** Platformu yerinde duran okçu kuleleri. */
+  activeArcherTowers(): Spot[] {
+    return this.archerSpots.filter((spot) => {
+      for (const b of this.blocks.values()) {
+        const p = b.body.translation();
+        if (p.y > spot.y - 1.5 && Math.abs(p.x - spot.x) < 1.6 && Math.abs(p.z - spot.z) < 1.6) return true;
+      }
+      return false;
+    });
   }
 
   private shootAtPlayer(source: 'cannon' | 'archer', amount: number, from: Vec3): void {
@@ -378,14 +437,6 @@ export class Battle {
     this.events.push({ type: 'enemyFired', source, from });
   }
 
-  /** Arka kulenin üst kısmı ayakta kaldıkça okçular atış yapar. */
-  archersAlive(): boolean {
-    for (const b of this.blocks.values()) {
-      const p = b.body.translation();
-      if (p.y > 6 && Math.abs(p.x - ARCHER_TOWER.x) < 2.2 && Math.abs(p.z - ARCHER_TOWER.z) < 2.2) return true;
-    }
-    return false;
-  }
 }
 
 function distanceToBox(at: Vec3, b: Block): number {

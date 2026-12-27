@@ -1,8 +1,12 @@
 /** Yan paneller, barut göstergesi, sürükle-bırak ve oyuncu girdileri. */
 import type { Battle } from '../core/battle';
 import type { BattleEvent } from '../core/events';
+import { advance, newRun, offerUpgrades, rollTrait, saveRun, type RunState } from '../core/run';
+import { TRAITS, type Trait } from '../enemies/traits';
 import type { View } from '../render/view';
 import { BLOCK_STATS } from '../structures/castle';
+import { themeFor } from '../themes/themes';
+import { UPGRADES } from '../upgrades/runUpgrades';
 import { AMMO, type AmmoId } from '../weapons/ammo';
 import type { ChargeQuality } from '../weapons/powder';
 
@@ -15,21 +19,103 @@ const CHARGE_TEXT: Record<ChargeQuality, string> = {
 export class Hud {
   private toastTimer = 0;
 
-  constructor(private readonly battle: () => Battle, private readonly view: View, restart: () => void) {
+  private waiting = true;
+
+  constructor(private readonly battle: () => Battle, private readonly view: View, private run: RunState, private readonly begin: (run: RunState) => void) {
     this.buildAmmo();
     this.bindControls();
-    const p = battle().balance.powder;
+  }
+
+  /** Tur başında paneller ve barut çizgileri güncellenir. */
+  private refreshRound(): void {
+    const p = this.battle().balance.powder;
     const gauge = (sel: string) => document.querySelector<HTMLElement>(sel)!;
     gauge('#gauge .line').style.bottom = `${p.line * 100}%`;
     gauge('#gauge .over').style.cssText = `bottom:${p.line * 100}%;top:0`;
     gauge('#gauge .perfect').style.cssText = `bottom:${(p.line - p.perfectWindow) * 100}%;height:${p.perfectWindow * 100}%`;
-    $('start').onclick = () => {
-      if (this.battle().result !== 'playing') restart();
-      $('overlay').hidden = true;
-    };
+    $('round').textContent = `Tur ${this.run.round} · ${themeFor(this.run.round).name}`;
+    const chips = <T extends { id: string; icon: string; name: string; text: string }>(all: T[], ids: string[], empty: string) =>
+      [...new Set(ids)].map((id) => {
+        const x = all.find((a) => a.id === id)!;
+        const n = ids.filter((i) => i === id).length;
+        return `<li title="${x.text}">${x.icon} ${x.name}${n > 1 ? ` ×${n}` : ''}</li>`;
+      }).join('') || `<li class="none">${empty}</li>`;
+    $('upgrades').innerHTML = chips(UPGRADES, this.run.upgrades, 'Henüz yok');
+    $('traits').innerHTML = chips(TRAITS, this.run.traits, 'Henüz yok');
   }
 
-  get paused(): boolean { return !$('overlay').hidden && this.battle().result === 'playing'; }
+  get paused(): boolean { return this.waiting; }
+
+  private showCard(title: string, html: string, button: string | null, onClick?: () => void): void {
+    this.waiting = true;
+    this.battle().stopFilling();
+    $('title').textContent = title;
+    $('text').innerHTML = html;
+    const start = $<HTMLButtonElement>('start');
+    start.hidden = button === null;
+    start.textContent = button ?? '';
+    start.onclick = onClick ?? null;
+    $('overlay').hidden = false;
+  }
+
+  private play(): void {
+    this.waiting = false;
+    $('overlay').hidden = true;
+  }
+
+  /** Açılış: nasıl oynanır ya da kayıtlı koşuya devam. */
+  intro(): void {
+    this.refreshRound();
+    const help = `<ul>
+      <li>Kalede bir yere <b>dokun</b>: hedefin orası olur.</li>
+      <li>Barutu <b>basılı tutarak</b> doldur, çizgiye yaklaşınca bırak. Tam dolarsa <b>patlar</b>.</li>
+      <li><b>ATEŞ</b> et. Özel mermiyi soldan sürükleyip hazneye bırak.</li>
+      <li>Düşman topu parlarken vurursan atışını kesersin.</li>
+      <li>Kalenin yarısına yakınını yıkınca turu kazanır, bir geliştirme seçersin.</li></ul>`;
+    if (this.run.round === 1) return this.showCard('Kuşatma başlıyor', help, 'Kuşatmaya başla', () => this.play());
+    this.showCard(`Tur ${this.run.round}`, `<p>Kayıtlı kuşatman duruyor.</p>${help}`, 'Devam et', () => this.play());
+    const fresh = document.createElement('button');
+    fresh.textContent = 'Baştan başla';
+    fresh.className = 'secondary';
+    fresh.onclick = () => { this.startRound(newRun()); this.intro(); };
+    $('text').append(fresh);
+  }
+
+  private startRound(run: RunState): void {
+    this.run = run;
+    saveRun(run);
+    this.begin(run);
+    this.refreshRound();
+    $('float').innerHTML = '';
+  }
+
+  private victory(): void {
+    const b = this.battle();
+    const hp = b.playerHp, gold = b.gold;
+    const trait: Trait | undefined = rollTrait(this.run);
+    this.showCard('Kale düştü!', `<p>+${gold} altın. Bir geliştirme seç, koşu boyunca seninle kalır:</p><div id="choices"></div>`, null);
+    for (const u of offerUpgrades(this.run)) {
+      const card = document.createElement('button');
+      card.className = 'choice';
+      card.innerHTML = `<span>${u.icon}</span><b>${u.name}</b><small>${u.text}</small>`;
+      card.onclick = () => {
+        this.startRound(advance(this.run, hp, gold, u.id, trait?.id));
+        const news = trait ? `<p class="trait">${trait.icon} <b>${trait.name}</b><br>${trait.text}</p>` : '<p>Taşları biraz daha sağlam.</p>';
+        this.showCard(`Tur ${this.run.round} · ${themeFor(this.run.round).name}`, `<p>Düşman yeni bir şey hazırladı:</p>${news}`, 'Saldır!', () => this.play());
+      };
+      $('choices').append(card);
+    }
+  }
+
+  private defeat(): void {
+    const b = this.battle();
+    const round = this.run.round, gold = this.run.gold + b.gold;
+    saveRun(newRun());
+    this.showCard('Kuşatma başarısız', `<p>Ulaşılan tur: <b>${round}</b></p><p>Toplam altın: <b>${gold}</b></p>`, 'Yeni kuşatma', () => {
+      this.startRound(newRun());
+      this.play();
+    });
+  }
 
   private buildAmmo(): void {
     for (const a of Object.values(AMMO)) {
@@ -123,11 +209,9 @@ export class Hud {
       setTimeout(() => s.remove(), 1000);
     }
     if (e.type === 'ended') {
-      const b = this.battle();
-      $('title').textContent = e.won ? 'Zafer!' : 'Kuşatma başarısız';
-      $('text').innerHTML = `<p>Yıkım: %${Math.round(b.destruction * 100)}</p><p>Kazanılan altın: <b>${b.gold}</b></p>`;
-      $('start').textContent = 'Yeni kuşatma';
-      $('overlay').hidden = false;
+      this.waiting = true;
+      if (e.won) this.victory();
+      else this.defeat();
     }
   }
 
@@ -142,17 +226,19 @@ export class Hud {
     bar('hp', b.playerHp / b.balance.player.maxHp);
     set('dur-text', `${b.durability}`);
     bar('dur', b.durability / b.balance.cannon.maxDurability);
-    set('gold', `${b.gold}`);
+    set('gold', `${this.run.gold + (b.result === 'won' ? 0 : b.gold)}`);
     set('ruin-text', `%${Math.round(b.destruction * 100)} / %${b.balance.victoryRatio * 100}`);
     bar('ruin', b.destruction / b.balance.victoryRatio);
-    set('ec-text', b.enemyCannon.hp > 0 ? `${Math.ceil(b.enemyCannon.hp)}` : 'yıkıldı');
-    bar('ec', b.enemyCannon.hp / b.balance.enemy.cannonHp);
-    set('warning', b.enemyWarning ? `⚠ Ateş edecek: ${Math.ceil(b.enemyCannon.timer)} sn` : '');
-    set('archers', b.archersAlive() ? '🏹 Arka kulede okçular var' : 'Okçular susturuldu');
+    const alive = b.cannons.filter((c) => c.hp > 0);
+    set('ec-text', alive.length ? `${alive.length} adet` : 'yıkıldı');
+    bar('ec', b.cannons.reduce((sum, c) => sum + c.hp, 0) / (b.cannons.length * b.balance.enemy.cannonHp));
+    set('warning', b.warningIn === null ? '' : `⚠ Ateş edecek: ${Math.ceil(b.warningIn)} sn`);
+    const towers = b.activeArcherTowers().length;
+    set('archers', towers ? `🏹 Okçu kulesi: ${towers}` : 'Okçular susturuldu');
 
     const t = b.target;
     const block = t?.type === 'block' ? b.blocks.get(t.id) : undefined;
-    set('target', t?.type === 'enemyCannon' && b.enemyCannon.hp > 0 ? 'Düşman topu'
+    set('target', t?.type === 'enemyCannon' && b.cannons[t.index]?.hp > 0 ? `Düşman topu · ${Math.ceil(b.cannons[t.index].hp)} dayanıklılık`
       : block ? `${BLOCK_STATS[block.spec.kind].name} · ${Math.ceil(block.hp)} dayanıklılık` : 'Kalede bir yere dokun.');
 
     for (const el of $('ammo').children as HTMLCollectionOf<HTMLElement>) {

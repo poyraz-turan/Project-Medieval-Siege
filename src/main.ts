@@ -1,17 +1,23 @@
 import { Battle, initPhysics, STEP } from './core/battle';
 import { View } from './render/view';
+import { loadRun, setupRound, type RunState } from './core/run';
+import { themeFor } from './themes/themes';
 import { Hud } from './ui/hud';
 import './ui/styles.css';
 
 async function main(): Promise<void> {
   await initPhysics();
-  let battle = new Battle();
+  const saved = loadRun();
+  const create = (run: RunState) => new Battle(setupRound(run), run.hp);
+  let battle = create(saved);
   const view = new View(document.getElementById('stage')!);
-  const hud = new Hud(() => battle, view, () => {
+  view.startRound(battle, themeFor(saved.round));
+  const hud = new Hud(() => battle, view, saved, (run) => {
     battle.world.free();
-    battle = new Battle();
-    view.reset();
+    battle = create(run);
+    view.startRound(battle, themeFor(run.round));
   });
+  hud.intro();
   // geliştirme sırasında tarayıcı konsolundan incelemek için
   if (import.meta.env.DEV) Object.assign(window, { game: () => battle, view });
 

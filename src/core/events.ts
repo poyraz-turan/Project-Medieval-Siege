@@ -11,5 +11,6 @@ export type BattleEvent =
   | { type: 'enemyFired'; source: 'cannon' | 'archer'; from: Vec3 }
   | { type: 'splash'; at: Vec3 }
   | { type: 'interrupted' }
+  | { type: 'repaired'; at: Vec3 }
   | { type: 'message'; text: string }
   | { type: 'ended'; won: boolean };

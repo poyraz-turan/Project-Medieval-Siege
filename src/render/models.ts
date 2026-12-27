@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { BlockSpec } from '../structures/castle';
 import { chunkyBox, jitter, mesh } from './toon';
 
-const COLORS = { stone: [0xb8ab98, 0xc4b6a0, 0xa99d8f], darkStone: [0x857a78, 0x776e70], wood: [0x9a6236, 0x86532f], roof: [0xb8442f], powderKeg: [0x7a3f22] };
+const COLORS = { stone: [0xb8ab98, 0xc4b6a0, 0xa99d8f], darkStone: [0x857a78, 0x776e70], wood: [0x9a6236, 0x86532f], roof: [0xb8442f], powderKeg: [0x7a3f22], iron: [0x4d5663, 0x58616e] };
 
 export function blockMesh(spec: BlockSpec, seed: number): THREE.Object3D {
   const shades = COLORS[spec.kind];

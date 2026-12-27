@@ -10,6 +10,7 @@
   <main id="app">
     <aside class="panel left">
       <h1>Medieval Siege</h1>
+      <p id="round"></p>
       <section>
         <label>Canımız <b id="hp-text"></b></label><div class="bar hp"><i id="hp"></i></div>
         <label>Top sağlamlığı <b id="dur-text"></b></label><div class="bar dur"><i id="dur"></i></div>
@@ -18,6 +19,10 @@
       <section>
         <h2>Cephane <small>sürükle, hazneye bırak</small></h2>
         <div id="ammo"></div>
+      </section>
+      <section>
+        <h2>Geliştirmelerin</h2>
+        <ul id="upgrades" class="chips"></ul>
       </section>
     </aside>
 
@@ -32,17 +37,9 @@
       </div>
       <div id="overlay">
         <div class="card">
-          <h2 id="title">Kuşatma başlıyor</h2>
-          <div id="text">
-            <ul>
-              <li>Kalede bir yere <b>dokun</b>: hedefin orası olur.</li>
-              <li>Barutu <b>basılı tutarak</b> doldur, çizgiye yaklaşınca bırak.</li>
-              <li>Çizgiyi geçersen daha sert vurur ama top yıpranır. Tam dolarsa <b>patlar</b>.</li>
-              <li><b>ATEŞ</b> et. Özel mermiyi soldan sürükleyip hazneye bırak.</li>
-              <li>Düşman topu parlarken onu vurursan atışını kesersin.</li>
-            </ul>
-          </div>
-          <button id="start">Kuşatmaya başla</button>
+          <h2 id="title"></h2>
+          <div id="text"></div>
+          <button id="start" hidden></button>
         </div>
       </div>
     </div>
@@ -58,6 +55,10 @@
       <section>
         <h2>Hedef</h2>
         <p id="target">Kalede bir yere dokun.</p>
+      </section>
+      <section>
+        <h2>Düşman özellikleri</h2>
+        <ul id="traits" class="chips"></ul>
       </section>
     </aside>
   </main>
